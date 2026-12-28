@@ -1,0 +1,13 @@
+{
+  "appId": "app.casefolio.workspace",
+  "appName": "Casefolio",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#f5f7f8"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

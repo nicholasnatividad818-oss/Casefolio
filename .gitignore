@@ -1,0 +1,10 @@
+node_modules/
+dist/
+android/
+*.jks
+*.keystore
+*.apk
+*.aab
+.env
+.env.*
+.DS_Store
