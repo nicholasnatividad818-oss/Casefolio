@@ -28,6 +28,8 @@ if (fs.existsSync(appGradlePath)) {
 
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
-  manifest = manifest.replace(/<uses-permission[^>]*android\.permission\.INTERNET[^>]*>\s*/g, '');
+  manifest = manifest
+    .replace(/<uses-permission[^>]*android\.permission\.INTERNET[^>]*>\s*/g, '')
+    .replace(/android:allowBackup="true"/g, 'android:allowBackup="false"');
   fs.writeFileSync(manifestPath, manifest);
 }

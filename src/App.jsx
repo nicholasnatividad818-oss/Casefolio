@@ -68,6 +68,23 @@ import {
 } from './casefolio.js';
 import { exportBinaryFile, exportTextFile, isNativePlatform } from './androidBridge.js';
 
+const SINGULAR_KIND = {
+  Evidence: 'evidence item',
+  Timeline: 'timeline entry',
+  Issues: 'issue',
+  Tasks: 'task',
+  Calendar: 'deadline',
+  Discovery: 'discovery item',
+  People: 'person',
+  Finances: 'financial record',
+  Authorities: 'authority',
+  Preparation: 'prep note',
+  Elements: 'element',
+  Statements: 'statement',
+  Rules: 'rule',
+  Relationships: 'relationship'
+};
+
 const NAV_GROUPS = [
   [
     'Workspace',
@@ -442,7 +459,7 @@ function RecordEditorModal({ initial, allRecords, forums, files, onSave, onClose
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modalhead">
-          <h3 className="fill">{initial.title ? 'Edit record' : `Add ${kind}`}</h3>
+          <h3 className="fill">{initial.title ? 'Edit record' : `Add ${SINGULAR_KIND[kind] || kind.toLowerCase()}`}</h3>
           <button type="button" onClick={onClose} aria-label="Close">
             <X />
           </button>
@@ -454,7 +471,15 @@ function RecordEditorModal({ initial, allRecords, forums, files, onSave, onClose
               Type
               <select
                 value={draft.kind}
-                onChange={(e) => setField({ kind: e.target.value })}
+                onChange={(e) => {
+                  const nextKind = e.target.value;
+                  const allowed = STATUSES_BY_KIND[nextKind] || ALL_STATUSES;
+                  const fallback = createRecord(nextKind).status;
+                  setField({
+                    kind: nextKind,
+                    status: allowed.includes(draft.status) ? draft.status : fallback
+                  });
+                }}
               >
                 {RECORD_KINDS.map((k) => (
                   <option key={k} value={k}>
@@ -817,6 +842,7 @@ function RecordEditorModal({ initial, allRecords, forums, files, onSave, onClose
 }
 
 function RecordDetailDrawer({ record, workspace, onEdit, onToggleBinder, onDelete, onOpen, onClose, toast }) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const related = workspace.records.filter(
     (r) =>
       r.id !== record.id &&
@@ -926,16 +952,35 @@ function RecordDetailDrawer({ record, workspace, onEdit, onToggleBinder, onDelet
           <button type="button" className="secondary" onClick={() => onToggleBinder(record)}>
             <BookMarked /> {record.binder ? 'Remove from binder' : 'Add to binder'}
           </button>
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              onDelete(record.id);
-              onClose();
-            }}
-          >
-            Delete
-          </button>
+          {!confirmDelete ? (
+            <button
+              type="button"
+              className="danger"
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  onDelete(record.id);
+                  onClose();
+                }}
+              >
+                Confirm delete
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setConfirmDelete(false)}
+              >
+                Cancel
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -960,9 +1005,12 @@ export default function App() {
   const [importForum, setImportForum] = useState('General');
   const [importPayload, setImportPayload] = useState('');
   const [importPreview, setImportPreview] = useState([]);
+  const [importFiles, setImportFiles] = useState({});
   const [importError, setImportError] = useState('');
   const [matterDraft, setMatterDraft] = useState(null);
+  const [forumsText, setForumsText] = useState('');
   const searchRef = useRef(null);
+  const toastTimerRef = useRef(null);
 
   useEffect(() => {
     loadWorkspaceLocal()
@@ -976,6 +1024,7 @@ export default function App() {
     if (!workspace) return;
     saveWorkspaceLocal(workspace).catch(() => {});
     setMatterDraft(workspace.matter);
+    setForumsText((workspace.matter?.forums || DEFAULT_FORUMS).join(', '));
   }, [workspace]);
 
   useEffect(() => {
@@ -991,7 +1040,8 @@ export default function App() {
 
   function toast(msg) {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg((prev) => (prev === msg ? '' : prev)), 3600);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), 3600);
   }
 
   function mutateWorkspace(updater, logAction) {
@@ -1035,7 +1085,13 @@ export default function App() {
         delete files[id];
         return {
           ...prev,
-          records: prev.records.filter((r) => r.id !== id),
+          records: prev.records
+            .filter((r) => r.id !== id)
+            .map((r) => ({
+              ...r,
+              links: Array.isArray(r.links) ? r.links.filter((linkId) => linkId !== id) : [],
+              issue: r.issue === id ? undefined : r.issue
+            })),
           files
         };
       },
@@ -1127,20 +1183,26 @@ export default function App() {
     }
   }
 
-  function handleNativeFilePick(e) {
+  async function handleNativeFilePick(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > MAX_ATTACHMENT_BYTES) {
       setImportError('File exceeds 12 MB limit.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rec = parseNativeFileMeta(file.name, String(reader.result || ''), importForum);
-      setImportPreview([rec]);
+    try {
+      const isTextMeta = /\.(eml|ics|txt|md|csv)$/i.test(file.name);
+      const previewText = isTextMeta ? await file.text() : '';
+      const meta = parseNativeFileMeta(file.name, previewText, importForum);
+      const { record, files } = await attachFileToRecord(meta, file, {});
+      setImportPreview([record]);
+      setImportFiles(files);
       setImportError('');
-    };
-    reader.readAsText(file);
+    } catch (err) {
+      setImportPreview([]);
+      setImportFiles({});
+      setImportError(err?.message || 'Unable to read selected file.');
+    }
   }
 
   function commitImport() {
@@ -1148,12 +1210,14 @@ export default function App() {
     mutateWorkspace(
       (prev) => ({
         ...prev,
-        records: [...importPreview, ...prev.records]
+        records: [...importPreview, ...prev.records],
+        files: { ...(prev.files || {}), ...importFiles }
       }),
       `Imported ${importPreview.length} record(s)`
     );
     toast(`Imported ${importPreview.length} record(s)`);
     setImportPreview([]);
+    setImportFiles({});
     setImportPayload('');
   }
 
@@ -1436,7 +1500,7 @@ export default function App() {
       const nodePos = (name) => {
         const idx = entities.indexOf(name);
         const angle = (2 * Math.PI * idx) / Math.max(entities.length, 1);
-        return { x: 220 + 145 * Math.cos(angle), y: 170 + 120 * Math.sin(angle) };
+        return { x: 220 + 140 * Math.cos(angle), y: 130 + 86 * Math.sin(angle) };
       };
 
       return (
@@ -1466,27 +1530,43 @@ export default function App() {
             {entities.length < 2 ? (
               <p className="inset">Add Finances or Relationships records with From and To fields to draw the graph.</p>
             ) : (
-              <svg viewBox="0 0 440 340" className="svg-map" aria-label="Entity and payment map">
+              <svg viewBox="0 0 440 265" className="svg-map" aria-label="Entity and payment map">
                 <defs>
-                  <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                    <path d="M0,0 L8,4 L0,8 Z" fill="#086f63" />
+                  <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+                    <path d="M0,0 L9,4.5 L0,9 Z" fill="#086f63" />
                   </marker>
                 </defs>
                 {edges.map((edge) => {
                   const p1 = nodePos(edge.from);
                   const p2 = nodePos(edge.to);
+                  const dx = p2.x - p1.x;
+                  const dy = p2.y - p1.y;
+                  const len = Math.hypot(dx, dy) || 1;
+                  const pad = 21;
+                  const x1 = p1.x + (dx / len) * pad;
+                  const y1 = p1.y + (dy / len) * pad;
+                  const x2 = p2.x - (dx / len) * pad;
+                  const y2 = p2.y - (dy / len) * pad;
+                  const mx = (x1 + x2) / 2;
+                  const my = (y1 + y2) / 2 - 7;
                   return (
-                    <line
-                      key={edge.id}
-                      x1={p1.x}
-                      y1={p1.y}
-                      x2={p2.x}
-                      y2={p2.y}
-                      stroke="#086f63"
-                      strokeWidth="1.6"
-                      markerEnd="url(#arrow)"
-                      opacity="0.7"
-                    />
+                    <g key={edge.id}>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="#086f63"
+                        strokeWidth="1.8"
+                        markerEnd="url(#arrow)"
+                        opacity="0.82"
+                      />
+                      {edge.amount !== undefined && (
+                        <text x={mx} y={my} textAnchor="middle" fontSize="10" fill="#086f63" fontWeight="600">
+                          {formatCurrency(edge.amount)}
+                        </text>
+                      )}
+                    </g>
                   );
                 })}
                 {entities.map((name) => {
@@ -1721,6 +1801,7 @@ export default function App() {
                 onChange={(e) => {
                   setImportFormat(e.target.value);
                   setImportPreview([]);
+                  setImportFiles({});
                   setImportError('');
                 }}
               >
@@ -1861,7 +1942,10 @@ export default function App() {
                       title: m.title.trim() || 'Untitled Matter',
                       practiceArea: m.practiceArea.trim() || 'Civil Litigation',
                       ownerName: m.ownerName.trim() || 'Case Owner',
-                      forums: m.forums.length ? m.forums : [...DEFAULT_FORUMS]
+                      forums: (() => {
+                        const parsed = forumsText.split(',').map((s) => s.trim()).filter(Boolean);
+                        return parsed.length ? parsed : [...DEFAULT_FORUMS];
+                      })()
                     }
                   }),
                   'Updated matter configuration'
@@ -1898,16 +1982,9 @@ export default function App() {
                   Forums (comma-separated)
                   <input
                     type="text"
-                    value={m.forums.join(', ')}
-                    onChange={(e) =>
-                      setMatterDraft({
-                        ...m,
-                        forums: e.target.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean)
-                      })
-                    }
+                    value={forumsText}
+                    onChange={(e) => setForumsText(e.target.value)}
+                    placeholder="General, Federal, State, Arbitration"
                   />
                 </label>
               </div>
@@ -1977,7 +2054,7 @@ export default function App() {
             {kindItems.length} {page.toLowerCase()} record(s).
           </p>
           <button type="button" className="primary" onClick={() => openNew(page)}>
-            <Plus /> Add {page}
+            <Plus /> Add {SINGULAR_KIND[page] || page.toLowerCase()}
           </button>
         </div>
         {renderRecordRows(kindItems, `No ${page.toLowerCase()} records yet.`)}
@@ -1988,7 +2065,7 @@ export default function App() {
   return (
     <div className="app">
       {menuOpen && <div className="scrim show" onClick={() => setMenuOpen(false)} />}
-      <aside className={menuOpen ? 'open' : ''}>
+      <aside className={menuOpen ? 'show' : ''}>
         <div className="brand">
           <Scale />
           <span>Casefolio</span>
